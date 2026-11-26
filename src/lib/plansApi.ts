@@ -169,10 +169,10 @@ export async function ensureRoutinePlanIfNeeded(owner: string): Promise<void> {
 
 /**
  * Migra el plan de Knifey al formato actual: UNA semana de 5 dias que se
- * repite (como la rutina de Forky). Si el plan es antiguo (varias semanas,
- * 16/20 dias, o sin la estructura YOGA/HYBRID/Tren superior en bloque unico),
- * reconstruye los 5 dias. El historial se conserva porque
- * workout_sessions.plan_day_id es ON DELETE SET NULL.
+ * repite (como la rutina de Forky). Si los dias no coinciden con la semana
+ * actual (plan antiguo, varias semanas, 16/20 dias, o los dias de clase
+ * YOGA/HYBRID partidos), reconstruye los 5 dias. El historial se conserva
+ * porque workout_sessions.plan_day_id es ON DELETE SET NULL.
  */
 export async function upgradeKnifeyPlanIfNeeded(owner: string): Promise<void> {
   if (owner !== "Knifey") return;
@@ -202,13 +202,15 @@ export async function upgradeKnifeyPlanIfNeeded(owner: string): Promise<void> {
   if (daysError) throw daysError;
 
   const dayList = days ?? [];
-  const names = dayList.map((d) => (d.name ?? "").toLowerCase());
-  const hasUpperDay = names.some(
-    (n) => n.includes("tren superior") || n.includes("dominada")
-  );
+  const expectedNames = FASE_MEWTWO_FLAT_DAYS.map((d) => d.name);
+  const namesMatchSeed =
+    dayList.length === expectedNames.length &&
+    dayList.every((d, i) => (d.name ?? "") === expectedNames[i]);
 
   // Los dias de clase deben ser un bloque unico (id virtual).
-  const classDayIds = dayList.filter((d) => classDayKindFromName(d.name)).map((d) => d.id);
+  const classDayIds = dayList
+    .filter((d) => classDayKindFromName(d.name))
+    .map((d) => d.id);
   let classDaysAreSingleBlock = classDayIds.length === 2;
   if (classDaysAreSingleBlock) {
     const { data: classExs, error: classExsError } = await supabase
@@ -232,8 +234,7 @@ export async function upgradeKnifeyPlanIfNeeded(owner: string): Promise<void> {
     }
   }
 
-  const isUpToDate =
-    dayList.length === FASE_MEWTWO_FLAT_DAYS.length && hasUpperDay && classDaysAreSingleBlock;
+  const isUpToDate = namesMatchSeed && classDaysAreSingleBlock;
   if (isUpToDate) return;
 
   const { error: deleteError } = await supabase

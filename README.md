@@ -12,8 +12,8 @@ en su dispositivo.
 - **Sin login**: al abrir la app por primera vez eliges tu nombre (se guarda
   en el propio dispositivo) y con eso ya puedes entrenar.
 - **Plan por defecto "Fase Mewtwo"** — se crea solo la primera vez que
-  alguien entra: 4 días (cinta, abdomen, gemelos y piernas en general)
-  pensado para entrenar piernas mientras el codo está tocado.
+  Knifey entra: una semana de 5 días que se repite (pierna, YOGA, HYBRID,
+  espalda + bíceps con dominadas asistidas y hombros + tríceps + core).
 - **Planes de entrenamiento propios**: crea planes, añade días, añade
   ejercicios desde el catálogo completo, edita series/reps/descanso/notas.
 - **Generador de planes mensuales** 🤖: desde Planes → **Generar** le dices
@@ -55,7 +55,8 @@ en su dispositivo.
 - **Catálogo de +1300 ejercicios** con imagen, gif animado, músculos e
   instrucciones paso a paso en español.
 - **Modo entrenamiento**: marca series, apunta reps/peso, termina el entreno
-  y queda en tu historial.
+  y queda en tu historial. Si refrescas la página o vuelves más tarde, el
+  entreno a medias se retoma con todas sus series (nada se pierde).
 - **Historial** de entrenos completados.
 - Diseño **mobile-first**, azul + morado, tema girlie ("yaaaas queen" y
   compañía, sin emojis) y pensado para instalarse en el móvil como app

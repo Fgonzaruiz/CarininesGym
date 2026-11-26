@@ -2,8 +2,10 @@
 // UNA SOLA SEMANA de 5 dias que se repite (como la rutina de Forky):
 // Lunes Pierna, Martes YOGA (clase GoFit 60 min),
 // Miercoles HYBRID (clase GoFit 55 min, fuerza + cardio funcional),
-// Jueves Core + Gemelos, Viernes Tren superior asistido (dominadas con goma).
-// El codo se cuida: solo el viernes toca tiron, siempre asistido y sin dolor.
+// Jueves Espalda + Biceps (dominadas asistidas), Viernes Hombros + Triceps + Core.
+// HYBRID ya carga mucho la pierna, asi que jueves y viernes son de tren
+// superior y core, sin pierna.
+// El codo se cuida: las dominadas siempre asistidas, biceps ligero y sin dolor.
 // Progresion por doble progresion: cuando clavas el tope del rango en todas
 // las series con buena tecnica, sube peso (tren sup +2.5kg, pierna +5kg)
 // o usa una goma mas fina en dominadas.
@@ -26,7 +28,7 @@ export const KNIFEY_DAYS_PER_WEEK = 5;
 export const FASE_MEWTWO_PLAN = {
   name: "Fase Mewtwo",
   description:
-    "Tu semana de 5 dias que se repite: lunes pierna, martes YOGA (GoFit 60 min), miercoles HYBRID (GoFit 55 min), jueves core + gemelos y viernes tren superior con dominadas asistidas. Los dias de clase son un bloque unico y al completarlos se registra todo lo entrenado. Codo con mimo: el tiron es siempre asistido.",
+    "Tu semana de 5 dias que se repite: lunes pierna, martes YOGA (GoFit 60 min), miercoles HYBRID (GoFit 55 min), jueves espalda + biceps con dominadas asistidas y viernes hombros + triceps + core. HYBRID ya te da mucha pierna, asi que jueves y viernes son de tren superior y core. Los dias de clase son un bloque unico y al completarlos se registra todo lo entrenado. Codo con mimo: el tiron es siempre asistido y ligero.",
   days: [
     {
       name: "Lunes · Pierna",
@@ -93,48 +95,7 @@ export const FASE_MEWTWO_PLAN = {
       ],
     },
     {
-      name: "Jueves · Core + Gemelos",
-      exercises: [
-        { exercise_id: "0274", sets: 3, reps: "15-20", rest_seconds: 40 },
-        {
-          exercise_id: "0872",
-          sets: 3,
-          reps: "12-15",
-          rest_seconds: 45,
-          notes: "Reverse crunch controlado",
-        },
-        {
-          exercise_id: "0620",
-          sets: 3,
-          reps: "10-15",
-          rest_seconds: 50,
-          notes: "Abdomen bajo, lumbar pegada",
-        },
-        {
-          exercise_id: "0594",
-          sets: 4,
-          reps: "15-20",
-          rest_seconds: 45,
-          notes: "Gemelo sentado. A 4x20 sube +5kg",
-        },
-        {
-          exercise_id: "1373",
-          sets: 4,
-          reps: "20-25",
-          rest_seconds: 35,
-          notes: "Gemelo de pie, pausa 1 seg arriba",
-        },
-        {
-          exercise_id: "0605",
-          sets: 3,
-          reps: "12-15",
-          rest_seconds: 45,
-          notes: "Soleo / tibial, suave",
-        },
-      ],
-    },
-    {
-      name: "Viernes · Tren superior asistido (dominadas)",
+      name: "Jueves · Espalda + Biceps (dominadas)",
       exercises: [
         {
           exercise_id: "0970",
@@ -149,21 +110,14 @@ export const FASE_MEWTWO_PLAN = {
           sets: 3,
           reps: "10-15",
           rest_seconds: 90,
-          notes: "Jalon al pecho ligero para sumar volumen de dorsal sin freir el codo",
+          notes: "Jalon al pecho, dorsal ancho, sin balanceo. Aprieta 1 seg abajo",
         },
         {
           exercise_id: "0180",
           sets: 3,
           reps: "10-15",
           rest_seconds: 75,
-          notes: "Remo sentado agarre neutro, aprieta 1 seg. Codo pegado, sin dolor",
-        },
-        {
-          exercise_id: "0334",
-          sets: 3,
-          reps: "12-20",
-          rest_seconds: 60,
-          notes: "Laterales ligeros y estrictos, hombro sano",
+          notes: "Remo sentado agarre neutro, codo pegado y sin dolor",
         },
         {
           exercise_id: "0203",
@@ -173,11 +127,73 @@ export const FASE_MEWTWO_PLAN = {
           notes: "Face pulls ligero 12.5-15kg, postura y hombro posterior",
         },
         {
-          exercise_id: "0872",
-          sets: 2,
-          reps: "12",
+          exercise_id: "0868",
+          sets: 3,
+          reps: "10-15",
+          rest_seconds: 60,
+          notes:
+            "Curl en polea, tension constante. Ligero y estricto: el codo manda. A 3x15 sube +1.25kg",
+        },
+        {
+          exercise_id: "0165",
+          sets: 3,
+          reps: "12-15",
+          rest_seconds: 60,
+          notes: "Martillo en polea con cuerda. A 3x15 sube +2.5kg",
+        },
+      ],
+    },
+    {
+      name: "Viernes · Hombros + Triceps + Core",
+      exercises: [
+        {
+          exercise_id: "0426",
+          sets: 3,
+          reps: "8-12",
+          rest_seconds: 90,
+          notes: "Press militar con mancuernas de pie. Mas amable de hombro. A 3x12 sube +2kg",
+        },
+        {
+          exercise_id: "0334",
+          sets: 3,
+          reps: "12-20",
+          rest_seconds: 60,
+          notes: "Laterales ligeros y estrictos, pausa 1 seg arriba. A 3x20 sube +1kg",
+        },
+        {
+          exercise_id: "0215",
+          sets: 3,
+          reps: "15-20",
+          rest_seconds: 60,
+          notes: "Posterior en polea sentado, hombro sano. Ligero y estricto",
+        },
+        {
+          exercise_id: "0201",
+          sets: 3,
+          reps: "12-20",
+          rest_seconds: 60,
+          notes: "Pushdown en polea, codos pegados. Ultima serie al fallo. A 3x20 sube +2.5kg",
+        },
+        {
+          exercise_id: "0194",
+          sets: 3,
+          reps: "12-15",
+          rest_seconds: 60,
+          notes: "Extension overhead con cuerda: estira la cabeza larga del triceps, codos quietos",
+        },
+        {
+          exercise_id: "0274",
+          sets: 3,
+          reps: "15-20",
           rest_seconds: 45,
-          notes: "Core suave para cerrar, sin colgarse",
+          notes: "Crunch en suelo controlado, sin tirar del cuello",
+        },
+        {
+          exercise_id: "0872",
+          sets: 3,
+          reps: "12-15",
+          rest_seconds: 45,
+          notes: "Reverse crunch controlado, lumbar pegada",
         },
       ],
     },

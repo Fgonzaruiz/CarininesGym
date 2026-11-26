@@ -10,6 +10,7 @@ import {
   Play,
   AlertTriangle,
   Bot,
+  RotateCcw,
 } from "lucide-react";
 import { useProfileStore } from "../store/profileStore";
 import { usePlansStore } from "../store/plansStore";
@@ -93,6 +94,7 @@ export default function WorkoutSessionPage() {
     emptyExercises: string[];
   }>(null);
   const [confirmFinish, setConfirmFinish] = useState(false);
+  const [resumedSession, setResumedSession] = useState(false);
   const creatingRef = useRef(false);
 
   useEffect(() => {
@@ -113,11 +115,73 @@ export default function WorkoutSessionPage() {
       .catch(() => {});
   }, [name, day]);
 
+  /**
+   * Vuelca en el estado local las series que ya estaban guardadas de una
+   * sesion retomada (mismo dia, sin terminar). Asi un refresco no pierde nada.
+   */
+  const applyResumedLogs = useCallback(
+    (logs: sessionsApi.SetLogRow[]) => {
+      if (!day) return;
+      const byPlanExercise = new Map<string, sessionsApi.SetLogRow[]>();
+      const byExercise = new Map<string, sessionsApi.SetLogRow[]>();
+      for (const log of logs) {
+        if (log.plan_exercise_id) {
+          const list = byPlanExercise.get(log.plan_exercise_id) ?? [];
+          list.push(log);
+          byPlanExercise.set(log.plan_exercise_id, list);
+        }
+        const list = byExercise.get(log.exercise_id) ?? [];
+        list.push(log);
+        byExercise.set(log.exercise_id, list);
+      }
+
+      setSets((prev) => {
+        const next = { ...prev };
+        for (const pe of day.exercises) {
+          const own = byPlanExercise.get(pe.id) ?? [];
+          // Si el plan se reconstruyo, los logs antiguos pierden el
+          // plan_exercise_id: se rescatan por ejercicio.
+          const candidates =
+            own.length > 0
+              ? own
+              : (byExercise.get(pe.exercise_id) ?? []).filter((l) => !l.plan_exercise_id);
+          if (candidates.length === 0) continue;
+
+          const maxIndex = Math.max(...candidates.map((l) => l.set_index));
+          const length = Math.max(pe.sets, maxIndex + 1);
+          next[pe.id] = Array.from({ length }, (_, i) => {
+            const log = candidates.find((l) => l.set_index === i);
+            return {
+              completed: log?.completed ?? false,
+              reps: log?.reps_done != null ? String(log.reps_done) : "",
+              weight: log?.weight_kg != null ? String(log.weight_kg) : "",
+              logId: log?.id,
+            };
+          });
+        }
+        return next;
+      });
+    },
+    [day]
+  );
+
   const createSession = useCallback(async () => {
     if (!name || !plan || !day || sessionId || creatingRef.current) return;
     creatingRef.current = true;
     setSessionError(null);
     try {
+      // Si hay un entreno de este dia a medias (refresco, volver al movil...),
+      // se retoma con sus series en vez de empezar de cero.
+      const resumable = await sessionsApi.findResumableSession(name, day.id, day.name);
+      if (resumable) {
+        const logs = await sessionsApi.fetchSetLogsForSession(resumable.id);
+        setSessionType(resumable.session_type ?? "fuerza");
+        applyResumedLogs(logs);
+        setSessionId(resumable.id);
+        setResumedSession(logs.length > 0);
+        return;
+      }
+
       const s = await sessionsApi.startSession(name, plan.id, day.id, day.name);
       setSessionId(s.id);
       // Limpieza silenciosa de fantasmas antiguos (no toca la sesión en curso).
@@ -127,7 +191,7 @@ export default function WorkoutSessionPage() {
     } finally {
       creatingRef.current = false;
     }
-  }, [name, plan, day, sessionId]);
+  }, [name, plan, day, sessionId, applyResumedLogs]);
 
   useEffect(() => {
     if (name && plan && day && !sessionId) void createSession();
@@ -790,6 +854,16 @@ export default function WorkoutSessionPage() {
           </span>
         </div>
       </div>
+
+      {resumedSession && (
+        <div className="cozy-card p-3 border-2 border-psychic-200 flex items-center gap-2.5">
+          <RotateCcw size={16} className="text-psychic-600 shrink-0" />
+          <p className="text-xs text-psychic-700">
+            He recuperado tu entreno a medias: tus series y pesos siguen aquí. Sigue donde lo
+            dejaste.
+          </p>
+        </div>
+      )}
 
       {sessionError && !sessionId && (
         <div className="cozy-card p-4 border-2 border-pinky-200">

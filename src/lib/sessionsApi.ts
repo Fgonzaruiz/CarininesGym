@@ -46,6 +46,39 @@ export async function startSession(
   return data;
 }
 
+/**
+ * Sesion empezada y sin terminar de este dia, lo bastante reciente como para
+ * retomarla en vez de empezar otra. Sirve para que un refresco de la pagina
+ * (o volver al movil un rato despues) no borre las series ya marcadas.
+ */
+export const RESUMABLE_SESSION_HOURS = 24;
+
+export async function findResumableSession(
+  owner: string,
+  planDayId: string,
+  dayName: string,
+  withinHours = RESUMABLE_SESSION_HOURS
+): Promise<WorkoutSession | null> {
+  const cutoff = new Date(Date.now() - withinHours * 3600 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from("workout_sessions")
+    .select("*")
+    .eq("owner", owner)
+    .is("completed_at", null)
+    .gte("started_at", cutoff)
+    .order("started_at", { ascending: false })
+    .limit(20);
+  if (error) throw error;
+
+  return (
+    (data ?? []).find(
+      (s: WorkoutSession) =>
+        (s.plan_day_id != null && s.plan_day_id === planDayId) ||
+        (s.day_name != null && s.day_name === dayName)
+    ) ?? null
+  );
+}
+
 export async function updateSession(
   sessionId: string,
   input: Partial<{
@@ -470,13 +503,14 @@ export async function fetchGhostSessions(owner: string): Promise<WorkoutSession[
 }
 
 /**
- * Borra fantasmas antiguos (por defecto >12h) sin tocar la sesión en curso.
- * Devuelve cuántas borró.
+ * Borra fantasmas (sesiones sin terminar) antiguos, sin tocar la sesion en
+ * curso. Por defecto >24h, que es la misma ventana en la que se pueden
+ * retomar (RESUMABLE_SESSION_HOURS). Devuelve cuantas borro.
  */
 export async function cleanupGhostSessions(
   owner: string,
   excludeSessionId?: string | null,
-  olderThanHours = 12
+  olderThanHours = RESUMABLE_SESSION_HOURS
 ): Promise<number> {
   const ghosts = await fetchGhostSessions(owner);
   const cutoff = Date.now() - olderThanHours * 3600 * 1000;
