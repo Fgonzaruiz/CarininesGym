@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { useNavigate, useParams, Link } from "react-router-dom";
+import { useNavigate, useParams, Link, Navigate } from "react-router-dom";
 import {
   Check,
   Repeat,
@@ -44,6 +44,15 @@ import RestTimer from "../components/RestTimer";
 import type { LastExerciseLog, RecentPoint } from "../lib/sessionsApi";
 import { describeError } from "../lib/errors";
 import { suggestNext, isStalled, type PR } from "../lib/progression";
+import { findTodayPlanDay } from "../lib/planDays";
+import {
+  workoutDraftKey,
+  readWorkoutDraft,
+  writeWorkoutDraft,
+  clearWorkoutDraft,
+  type WorkoutDraft,
+  type WorkoutDraftSet,
+} from "../lib/workoutDraft";
 
 interface SetState {
   completed: boolean;
@@ -52,20 +61,61 @@ interface SetState {
   logId?: string;
 }
 
+type SaveStatus = "idle" | "saving" | "saved" | "local";
+
+/** Mezcla las series de la nube con las que el movil guardo mientras escribias. */
+function mergeSetStates(
+  base: SetState[],
+  draft: WorkoutDraftSet[] | undefined,
+  minLength: number
+): SetState[] {
+  const length = Math.max(minLength, base.length, draft?.length ?? 0);
+  return Array.from({ length }, (_, index) => {
+    const saved = base[index];
+    const local = draft?.[index];
+    if (!local) {
+      return saved ?? { completed: false, reps: "", weight: "" };
+    }
+    return {
+      completed: local.completed,
+      reps: local.reps,
+      weight: local.weight,
+      logId: saved?.logId,
+    };
+  });
+}
+
 export default function WorkoutSessionPage() {
   const { planId, dayId } = useParams<{ planId: string; dayId: string }>();
   const navigate = useNavigate();
   const name = useProfileStore((s) => s.name);
   const injuries = useProfileStore((s) => s.injuries);
-  const { plans, fetch, refresh } = usePlansStore();
+  const { plans, fetch, refresh, loaded: plansLoaded, error: plansError } = usePlansStore();
   const { exercises, loading: exLoading } = useExercises();
 
   const plan = plans.find((p) => p.id === planId);
   const day = plan?.days.find((d) => d.id === dayId);
+  /**
+   * Enlaces antiguos: cuando el plan se reconstruye cambian los ids de los
+   * dias. Si el id del enlace ya no existe, recuperamos el dia de hoy por su
+   * nombre (Lunes..Viernes) en vez de dejar al usuario en "No encontre ese dia".
+   */
+  const recoveredDay = plan && !day ? findTodayPlanDay(plan.days) : null;
+  const draftKey =
+    name && plan && day
+      ? workoutDraftKey(name, plan.id, day.id, day.name)
+      : null;
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionType, setSessionType] = useState<SessionType>("fuerza");
-  const [sets, setSets] = useState<Record<string, SetState[]>>({});
+  const [sets, setSetsState] = useState<Record<string, SetState[]>>({});
+  const setsRef = useRef<Record<string, SetState[]>>({});
+  const [hydrated, setHydrated] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const saveTimersRef = useRef<Map<string, number>>(new Map());
+  const saveChainsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const dirtyKeysRef = useRef<Set<string>>(new Set());
   const [substituting, setSubstituting] = useState<PlanExercise | null>(null);
   const [detailExercise, setDetailExercise] = useState<Exercise | null>(null);
   const [lastLogs, setLastLogs] = useState<Map<string, LastExerciseLog>>(new Map());
@@ -97,6 +147,27 @@ export default function WorkoutSessionPage() {
   const [resumedSession, setResumedSession] = useState(false);
   const creatingRef = useRef(false);
 
+  const updateSets = useCallback(
+    (updater: (prev: Record<string, SetState[]>) => Record<string, SetState[]>) => {
+      const next = updater(setsRef.current);
+      setsRef.current = next;
+      setSetsState(next);
+    },
+    []
+  );
+
+  const writeDraftNow = useCallback(
+    (nextSets = setsRef.current) => {
+      if (!draftKey) return;
+      writeWorkoutDraft(draftKey, nextSets, sessionType);
+    },
+    [draftKey, sessionType]
+  );
+
+  const clearDraft = useCallback(() => {
+    if (draftKey) clearWorkoutDraft(draftKey);
+  }, [draftKey]);
+
   useEffect(() => {
     if (name) fetch(name);
   }, [name, fetch]);
@@ -117,10 +188,11 @@ export default function WorkoutSessionPage() {
 
   /**
    * Vuelca en el estado local las series que ya estaban guardadas de una
-   * sesion retomada (mismo dia, sin terminar). Asi un refresco no pierde nada.
+   * sesion retomada (mismo dia, sin terminar). Ademas mezcla el borrador local
+   * mas reciente, para no perder lo ultimo que se escribio antes de un refresco.
    */
   const applyResumedLogs = useCallback(
-    (logs: sessionsApi.SetLogRow[]) => {
+    (logs: sessionsApi.SetLogRow[], draftSets?: WorkoutDraft["sets"] | null) => {
       if (!day) return;
       const byPlanExercise = new Map<string, sessionsApi.SetLogRow[]>();
       const byExercise = new Map<string, sessionsApi.SetLogRow[]>();
@@ -135,7 +207,7 @@ export default function WorkoutSessionPage() {
         byExercise.set(log.exercise_id, list);
       }
 
-      setSets((prev) => {
+      updateSets((prev) => {
         const next = { ...prev };
         for (const pe of day.exercises) {
           const own = byPlanExercise.get(pe.id) ?? [];
@@ -145,30 +217,65 @@ export default function WorkoutSessionPage() {
             own.length > 0
               ? own
               : (byExercise.get(pe.exercise_id) ?? []).filter((l) => !l.plan_exercise_id);
-          if (candidates.length === 0) continue;
 
-          const maxIndex = Math.max(...candidates.map((l) => l.set_index));
-          const length = Math.max(pe.sets, maxIndex + 1);
-          next[pe.id] = Array.from({ length }, (_, i) => {
-            const log = candidates.find((l) => l.set_index === i);
-            return {
-              completed: log?.completed ?? false,
-              reps: log?.reps_done != null ? String(log.reps_done) : "",
-              weight: log?.weight_kg != null ? String(log.weight_kg) : "",
-              logId: log?.id,
-            };
-          });
+          let base: SetState[] = prev[pe.id] ?? [];
+          if (candidates.length > 0) {
+            const maxIndex = Math.max(...candidates.map((l) => l.set_index));
+            const length = Math.max(pe.sets, maxIndex + 1);
+            base = Array.from({ length }, (_, i) => {
+              const log = candidates.find((l) => l.set_index === i);
+              return {
+                completed: log?.completed ?? false,
+                reps: log?.reps_done != null ? String(log.reps_done) : "",
+                weight: log?.weight_kg != null ? String(log.weight_kg) : "",
+                logId: log?.id,
+              };
+            });
+          }
+
+          next[pe.id] = mergeSetStates(base, draftSets?.[pe.id], pe.sets);
         }
         return next;
       });
     },
-    [day]
+    [day, updateSets]
+  );
+
+  const applyLocalDraft = useCallback(
+    (draft: WorkoutDraft) => {
+      if (!day) return;
+      updateSets((prev) => {
+        const next = { ...prev };
+        for (const pe of day.exercises) {
+          const base =
+            prev[pe.id] ??
+            Array.from({ length: pe.sets }, () => ({
+              completed: false,
+              reps: "",
+              weight: "",
+            }));
+          next[pe.id] = mergeSetStates(base, draft.sets[pe.id], pe.sets);
+        }
+        return next;
+      });
+      setDraftRestored(Object.keys(draft.sets).length > 0);
+    },
+    [day, updateSets]
   );
 
   const createSession = useCallback(async () => {
     if (!name || !plan || !day || sessionId || creatingRef.current) return;
     creatingRef.current = true;
     setSessionError(null);
+
+    // Lo primero de todo: recuperar lo que el movil guardo mientras escribias,
+    // aunque ahora mismo no haya conexion con Supabase.
+    const draft = draftKey ? readWorkoutDraft(draftKey) : null;
+    if (draft) {
+      if (draft.sessionType) setSessionType(draft.sessionType);
+      applyLocalDraft(draft);
+    }
+
     try {
       // Si hay un entreno de este dia a medias (refresco, volver al movil...),
       // se retoma con sus series en vez de empezar de cero.
@@ -176,7 +283,7 @@ export default function WorkoutSessionPage() {
       if (resumable) {
         const logs = await sessionsApi.fetchSetLogsForSession(resumable.id);
         setSessionType(resumable.session_type ?? "fuerza");
-        applyResumedLogs(logs);
+        applyResumedLogs(logs, draft?.sets);
         setSessionId(resumable.id);
         setResumedSession(logs.length > 0);
         return;
@@ -190,8 +297,18 @@ export default function WorkoutSessionPage() {
       setSessionError(describeError(err));
     } finally {
       creatingRef.current = false;
+      setHydrated(true);
     }
-  }, [name, plan, day, sessionId, applyResumedLogs]);
+  }, [
+    name,
+    plan,
+    day,
+    sessionId,
+    draftKey,
+    applyLocalDraft,
+    applyResumedLogs,
+    setSessionType,
+  ]);
 
   useEffect(() => {
     if (name && plan && day && !sessionId) void createSession();
@@ -210,7 +327,7 @@ export default function WorkoutSessionPage() {
 
   useEffect(() => {
     if (!day) return;
-    setSets((prev) => {
+    updateSets((prev) => {
       const next = { ...prev };
       let changed = false;
 
@@ -245,86 +362,207 @@ export default function WorkoutSessionPage() {
 
       return changed ? next : prev;
     });
-  }, [day, exercises, lastLogs]);
+  }, [day, exercises, lastLogs, updateSets]);
 
   const exerciseMap = useMemo(() => new Map(exercises.map((e) => [e.id, e])), [exercises]);
 
+  const findSetMeta = useCallback(
+    (peId: string) => {
+      const pe = day?.exercises.find((e) => e.id === peId);
+      const ex = pe ? exerciseMap.get(pe.exercise_id) : undefined;
+      return pe && ex ? { exercise_id: pe.exercise_id, exercise_name: ex.name } : null;
+    },
+    [day, exerciseMap]
+  );
+
+  /**
+   * Guarda una serie en Supabase. Las escrituras de la misma serie se encolan
+   * para que dos guardados rapidos no creen filas duplicadas.
+   */
   const persistSet = useCallback(
-    async (
+    (
       peId: string,
       idx: number,
       exercise_id: string,
-      exercise_name: string,
-      state: SetState
-    ) => {
-      if (!sessionId) return;
-      const log = await sessionsApi.upsertSetLog({
-        session_id: sessionId,
-        plan_exercise_id: peId,
-        exercise_id,
-        exercise_name,
-        set_index: idx,
-        reps_done: state.reps ? Number(state.reps) : null,
-        weight_kg: state.weight ? Number(state.weight) : null,
-        completed: state.completed,
-        existingId: state.logId,
-      });
-      setSets((prev) => ({
-        ...prev,
-        [peId]: prev[peId].map((s, i) => (i === idx ? { ...s, logId: log.id } : s)),
-      }));
+      exercise_name: string
+    ): Promise<void> => {
+      const state = setsRef.current[peId]?.[idx];
+      if (!state) return Promise.resolve();
+      const key = `${peId}:${idx}`;
+      dirtyKeysRef.current.add(key);
+
+      if (!sessionId) return Promise.resolve();
+
+      const previous = saveChainsRef.current.get(key) ?? Promise.resolve();
+      const task = previous
+        .catch(() => {})
+        .then(async () => {
+          const latest = setsRef.current[peId]?.[idx];
+          if (!latest) return;
+          setSaveStatus("saving");
+          try {
+            const log = await sessionsApi.upsertSetLog({
+              session_id: sessionId,
+              plan_exercise_id: peId,
+              exercise_id,
+              exercise_name,
+              set_index: idx,
+              reps_done: latest.reps ? Number(latest.reps) : null,
+              weight_kg: latest.weight ? Number(latest.weight) : null,
+              completed: latest.completed,
+              existingId: latest.logId,
+            });
+            updateSets((prev) => {
+              const arr = prev[peId];
+              if (!arr) return prev;
+              return {
+                ...prev,
+                [peId]: arr.map((s, i) => (i === idx ? { ...s, logId: log.id } : s)),
+              };
+            });
+            dirtyKeysRef.current.delete(key);
+            setSaveStatus("saved");
+          } catch {
+            // Sin conexion: el borrador local ya tiene el dato y se reintenta.
+            setSaveStatus("local");
+          }
+        });
+      saveChainsRef.current.set(key, task);
+      return task;
     },
-    [sessionId]
+    [sessionId, updateSets]
   );
 
-  async function toggleSet(
+  /** Autoguardado con una pausa corta mientras se escribe. */
+  const scheduleSave = useCallback(
+    (peId: string, idx: number, exercise_id: string, exercise_name: string, delay = 500) => {
+      const key = `${peId}:${idx}`;
+      dirtyKeysRef.current.add(key);
+      const existing = saveTimersRef.current.get(key);
+      if (existing) window.clearTimeout(existing);
+      const timer = window.setTimeout(() => {
+        saveTimersRef.current.delete(key);
+        void persistSet(peId, idx, exercise_id, exercise_name);
+      }, delay);
+      saveTimersRef.current.set(key, timer);
+    },
+    [persistSet]
+  );
+
+  /** Al salir del campo se guarda al momento, sin esperar la pausa. */
+  const flushSave = useCallback(
+    (peId: string, idx: number, exercise_id: string, exercise_name: string) => {
+      const key = `${peId}:${idx}`;
+      const timer = saveTimersRef.current.get(key);
+      if (timer) {
+        window.clearTimeout(timer);
+        saveTimersRef.current.delete(key);
+      }
+      void persistSet(peId, idx, exercise_id, exercise_name);
+    },
+    [persistSet]
+  );
+
+  const flushAllSaves = useCallback(() => {
+    for (const timer of saveTimersRef.current.values()) window.clearTimeout(timer);
+    saveTimersRef.current.clear();
+    if (!day) return;
+    for (const key of dirtyKeysRef.current) {
+      const [peId, idxText] = key.split(":");
+      const meta = findSetMeta(peId);
+      if (meta) void persistSet(peId, Number(idxText), meta.exercise_id, meta.exercise_name);
+    }
+  }, [day, findSetMeta, persistSet]);
+
+  /**
+   * Si el usuario empezo a escribir antes de que existiera la sesion en la
+   * nube, en cuanto llega el id se envian todas las series pendientes.
+   */
+  useEffect(() => {
+    if (!sessionId || !day) return;
+    for (const key of dirtyKeysRef.current) {
+      const [peId, idxText] = key.split(":");
+      const meta = findSetMeta(peId);
+      if (meta) void persistSet(peId, Number(idxText), meta.exercise_id, meta.exercise_name);
+    }
+  }, [sessionId, day, findSetMeta, persistSet]);
+
+  /** Borrador local: se escribe en cada tecla, antes incluso que en Supabase. */
+  useEffect(() => {
+    if (!hydrated || finished) return;
+    writeDraftNow();
+  }, [hydrated, finished, sets, sessionType, writeDraftNow]);
+
+  /** Al cambiar de app o cerrar la pestaña, manda lo que quede pendiente. */
+  useEffect(() => {
+    const timers = saveTimersRef.current;
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flushAllSaves();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", flushAllSaves);
+    window.addEventListener("online", flushAllSaves);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", flushAllSaves);
+      window.removeEventListener("online", flushAllSaves);
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, [flushAllSaves]);
+
+  function toggleSet(
     peId: string,
     idx: number,
     exercise_id: string,
     exercise_name: string,
     restSeconds: number
   ) {
-    const current = sets[peId][idx];
+    const current = setsRef.current[peId]?.[idx];
+    if (!current) return;
     const completed = !current.completed;
     const next = { ...current, completed };
-    setSets((prev) => ({
+    updateSets((prev) => ({
       ...prev,
-      [peId]: prev[peId].map((s, i) => (i === idx ? next : s)),
+      [peId]: (prev[peId] ?? []).map((s, i) => (i === idx ? next : s)),
     }));
-    await persistSet(peId, idx, exercise_id, exercise_name, next);
+    writeDraftNow();
+    flushSave(peId, idx, exercise_id, exercise_name);
     if (completed && restSeconds > 0) {
       setActiveRest({ peId, seconds: restSeconds });
     }
   }
 
   function updateField(peId: string, idx: number, field: "reps" | "weight", value: string) {
-    setSets((prev) => ({
+    updateSets((prev) => ({
       ...prev,
-      [peId]: prev[peId].map((s, i) => (i === idx ? { ...s, [field]: value } : s)),
+      [peId]: (prev[peId] ?? []).map((s, i) => (i === idx ? { ...s, [field]: value } : s)),
     }));
+    writeDraftNow();
+    const meta = findSetMeta(peId);
+    if (meta) scheduleSave(peId, idx, meta.exercise_id, meta.exercise_name);
   }
 
-  async function saveFieldOnBlur(
+  function saveFieldOnBlur(
     peId: string,
     idx: number,
     exercise_id: string,
     exercise_name: string
   ) {
-    const state = sets[peId]?.[idx];
-    if (!state) return;
-    await persistSet(peId, idx, exercise_id, exercise_name, state);
+    flushSave(peId, idx, exercise_id, exercise_name);
   }
 
   function addSet(peId: string) {
-    setSets((prev) => ({
+    updateSets((prev) => ({
       ...prev,
       [peId]: [...(prev[peId] ?? []), { completed: false, reps: "", weight: "" }],
     }));
+    writeDraftNow();
   }
 
   function fillWithSuggestion(peId: string, weight: number | null, reps: string) {
     const repsNum = reps.match(/^(\d+)/)?.[1] ?? "";
-    setSets((prev) => ({
+    updateSets((prev) => ({
       ...prev,
       [peId]: (prev[peId] ?? []).map((s) =>
         s.completed
@@ -332,6 +570,15 @@ export default function WorkoutSessionPage() {
           : { ...s, weight: weight != null ? String(weight) : s.weight, reps: s.reps || repsNum }
       ),
     }));
+    writeDraftNow();
+    const meta = findSetMeta(peId);
+    if (meta) {
+      (setsRef.current[peId] ?? []).forEach((s, i) => {
+        if (!s.completed) {
+          scheduleSave(peId, i, meta.exercise_id, meta.exercise_name);
+        }
+      });
+    }
     setMissingWarning(null);
   }
 
@@ -373,6 +620,12 @@ export default function WorkoutSessionPage() {
     setFinishing(true);
     setFinishError(null);
 
+    // Nada de guardados pendientes compitiendo con el cierre de la sesion.
+    for (const timer of saveTimersRef.current.values()) window.clearTimeout(timer);
+    saveTimersRef.current.clear();
+    await Promise.allSettled([...saveChainsRef.current.values()]);
+
+    const finalSets = setsRef.current;
     let sid = sessionId;
     try {
       // Si la sesión no se pudo crear antes (p. ej. sin conexión), se vuelve a
@@ -387,7 +640,7 @@ export default function WorkoutSessionPage() {
         sid = created.id;
       }
 
-      for (const [peId, arr] of Object.entries(sets)) {
+      for (const [peId, arr] of Object.entries(finalSets)) {
         const pe = day?.exercises.find((e) => e.id === peId);
         if (!pe) continue;
         const ex = exerciseMap.get(pe.exercise_id);
@@ -410,6 +663,9 @@ export default function WorkoutSessionPage() {
       }
 
       await sessionsApi.completeSession(sid);
+      dirtyKeysRef.current.clear();
+      clearDraft();
+      setSaveStatus("saved");
     } catch (err) {
       setFinishError(describeError(err));
       setFinishing(false);
@@ -422,7 +678,7 @@ export default function WorkoutSessionPage() {
       for (const pe of day?.exercises ?? []) {
         const ex = exerciseMap.get(pe.exercise_id);
         if (!ex) continue;
-        const done = (sets[pe.id] ?? []).filter((s) => s.completed);
+        const done = (finalSets[pe.id] ?? []).filter((s) => s.completed);
         if (done.length === 0) continue;
         const todayW = Math.max(...done.map((s) => Number(s.weight) || 0));
         const todayR = Math.max(...done.map((s) => Number(s.reps) || 0));
@@ -463,7 +719,7 @@ export default function WorkoutSessionPage() {
     const todayCounts: Record<string, number> = {};
     const detailMap = new Map<MuscleKey, Map<string, MuscleDetailItem>>();
     for (const pe of day?.exercises ?? []) {
-      const anyCompleted = (sets[pe.id] ?? []).some((s) => s.completed);
+      const anyCompleted = (finalSets[pe.id] ?? []).some((s) => s.completed);
       if (!anyCompleted) continue;
       const ex = exerciseMap.get(pe.exercise_id);
       if (!ex) continue;
@@ -585,6 +841,9 @@ export default function WorkoutSessionPage() {
       }
 
       await sessionsApi.completeSession(sid);
+      dirtyKeysRef.current.clear();
+      clearDraft();
+      setSaveStatus("saved");
     } catch (err) {
       setFinishError(describeError(err));
       setFinishing(false);
@@ -650,11 +909,58 @@ export default function WorkoutSessionPage() {
     setFinished(true);
   }
 
-  if (!name || exLoading || !plan) return <LoadingScreen label="Preparando entreno..." />;
+  if (!name || exLoading) return <LoadingScreen label="Preparando entreno..." />;
+  if (!plan) {
+    if (!plansLoaded && !plansError) return <LoadingScreen label="Preparando entreno..." />;
+    return (
+      <div className="game-bg min-h-screen flex items-center justify-center px-5 py-10">
+        <div className="cozy-card p-6 max-w-md text-center">
+          <p className="font-heading text-lg text-gray-800">Este enlace es de un plan antiguo</p>
+          <p className="text-sm text-gray-500 mt-2">
+            El plan ya no existe o cambió. Vuelve al inicio para seguir entrenando sin perder
+            nada.
+          </p>
+          <div className="flex flex-col gap-2 mt-4">
+            <Link to="/" className="game-btn py-3 font-semibold">
+              Ir al inicio
+            </Link>
+            <button
+              onClick={() => {
+                if (name) void fetch(name);
+              }}
+              className="py-3 rounded-full border-2 border-wood-200 text-wood-700 font-heading"
+            >
+              Reintentar
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!day && recoveredDay) {
+    // Enlace guardado con un id de dia viejo: llevamos al dia de hoy.
+    return <Navigate to={`/entrenar/${plan.id}/${recoveredDay.id}`} replace />;
+  }
   if (!day) {
     return (
-      <div className="text-center py-16">
-        <p className="text-gray-600">No encontre ese dia</p>
+      <div className="game-bg min-h-screen flex items-center justify-center px-5 py-10">
+        <div className="cozy-card p-6 max-w-md text-center">
+          <p className="font-heading text-lg text-gray-800">No encontré ese día</p>
+          <p className="text-sm text-gray-500 mt-2">
+            Puede que el plan haya cambiado. Elige el día de hoy en tu plan y seguimos.
+          </p>
+          <div className="flex flex-col gap-2 mt-4">
+            <Link to={`/planes/${plan.id}`} className="game-btn py-3 font-semibold">
+              Ver mi plan
+            </Link>
+            <Link
+              to="/"
+              className="py-3 rounded-full border-2 border-wood-200 text-wood-700 font-heading"
+            >
+              Ir al inicio
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
@@ -813,7 +1119,10 @@ export default function WorkoutSessionPage() {
   return (
     <div className="game-bg min-h-screen max-w-3xl mx-auto px-4 pt-4 pb-10 flex flex-col gap-4">
       <button
-        onClick={() => navigate(`/planes/${plan.id}`)}
+        onClick={() => {
+          flushAllSaves();
+          navigate(`/planes/${plan.id}`);
+        }}
         className="flex items-center gap-1 text-sm text-gray-500 font-heading self-start"
       >
         <X size={16} /> Salir
@@ -853,6 +1162,19 @@ export default function WorkoutSessionPage() {
             {doneSets}/{totalSets} series
           </span>
         </div>
+        {saveStatus !== "idle" && (
+          <p
+            className={`text-[11px] mt-1.5 font-heading ${
+              saveStatus === "local" ? "text-amber-600" : "text-meadow-600"
+            }`}
+          >
+            {saveStatus === "saving"
+              ? "Guardando..."
+              : saveStatus === "local"
+                ? "Guardado en el móvil · se sincroniza al recuperar conexión"
+                : "Guardado ✓"}
+          </p>
+        )}
       </div>
 
       {resumedSession && (
@@ -861,6 +1183,15 @@ export default function WorkoutSessionPage() {
           <p className="text-xs text-psychic-700">
             He recuperado tu entreno a medias: tus series y pesos siguen aquí. Sigue donde lo
             dejaste.
+          </p>
+        </div>
+      )}
+
+      {draftRestored && !resumedSession && (
+        <div className="cozy-card p-3 border-2 border-meadow-200 flex items-center gap-2.5">
+          <Check size={16} className="text-meadow-600 shrink-0" />
+          <p className="text-xs text-meadow-700">
+            He recuperado lo que estabas escribiendo. Puedes seguir exactamente donde lo dejaste.
           </p>
         </div>
       )}

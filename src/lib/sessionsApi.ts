@@ -148,15 +148,39 @@ export async function upsertSetLog(input: {
     completed: input.completed,
   };
 
-  if (input.existingId) {
+  /** Actualiza una fila concreta. Si ya no existe, se busca/crea mas abajo. */
+  async function updateById(id: string): Promise<SetLog | null> {
     const { data, error } = await supabase
       .from("workout_set_logs")
       .update(payload)
-      .eq("id", input.existingId)
+      .eq("id", id)
       .select()
-      .single();
+      .maybeSingle();
     if (error) throw error;
-    return data;
+    return data ?? null;
+  }
+
+  if (input.existingId) {
+    const updated = await updateById(input.existingId);
+    if (updated) return updated;
+  }
+
+  // Sin id (o id caducado): reutiliza la fila de esa serie si ya existe. Esto
+  // evita duplicados cuando dos guardados rapidos coinciden en el tiempo.
+  const { data: existing, error: findError } = await supabase
+    .from("workout_set_logs")
+    .select("id")
+    .eq("session_id", input.session_id)
+    .eq("exercise_id", input.exercise_id)
+    .eq("set_index", input.set_index)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (findError) throw findError;
+
+  if (existing?.id) {
+    const updated = await updateById(existing.id);
+    if (updated) return updated;
   }
 
   const { data, error } = await supabase
